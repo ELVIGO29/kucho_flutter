@@ -298,6 +298,32 @@ class _SeguimientoServicioCardState extends State<SeguimientoServicioCard>
                 ),
               ),
 
+            // Geolocalización directa (Google Maps) cuando hay coordenadas GPS
+            if (sol.latitud != null && sol.longitud != null) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                height: 38,
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    final uri = Uri.parse(
+                      'https://www.google.com/maps/search/?api=1&query=${sol.latitud},${sol.longitud}',
+                    );
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  },
+                  icon: const Icon(Icons.location_on_rounded, size: 16, color: Color(0xFF4F46E5)),
+                  label: const Text(
+                    'Abrir ubicación en Google Maps',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF4F46E5)),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    side: const BorderSide(color: Color(0xFF4F46E5)),
+                  ),
+                ),
+              ),
+            ],
+
             // Botón Calificar (solo cliente, post-finalizado)
             if (!widget.esTecnico &&
                 estadoUpper == 'FINALIZADO' &&

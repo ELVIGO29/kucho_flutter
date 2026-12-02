@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
-import '../../core/services/api_service.dart';
-import '../../core/services/session_service.dart';
 import '../../models/models.dart';
+import '../../viewmodels/admin_dashboard_viewmodel.dart';
+import '../../widgets/pagination_bar.dart';
+import '../../widgets/skeleton_card.dart';
 import '../../widgets/status_badge.dart';
 import '../auth/login_screen.dart';
 
@@ -13,61 +14,39 @@ class AdminDashboardScreen extends StatefulWidget {
 }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
+  late final AdminDashboardViewModel _viewModel;
   int _currentIndex = 0;
-  DashboardStats? _stats;
-  List<Tecnico> _tecnicos = [];
-  List<Categoria> _categorias = [];
-  List<Solicitud> _solicitudes = [];
-  bool _isLoading = true;
+
+  DashboardStats? get _stats => _viewModel.stats;
+  List<Tecnico> get _tecnicos => _viewModel.tecnicos;
+  List<Solicitud> get _solicitudes => _viewModel.solicitudes;
+  bool get _isLoading => _viewModel.isLoading;
 
   @override
   void initState() {
     super.initState();
+    _viewModel = AdminDashboardViewModel();
+    _viewModel.addListener(_onVmChange);
     _cargarTodo();
   }
 
+  void _onVmChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _viewModel.removeListener(_onVmChange);
+    _viewModel.dispose();
+    super.dispose();
+  }
+
   Future<void> _cargarTodo() async {
-    setState(() => _isLoading = true);
-
-    try {
-      final statsFuture = ApiService.obtenerAdminStats().catchError((e) {
-        return DashboardStats(
-          totalTecnicosActivos: 0,
-          totalClientesRegistrados: 0,
-          solicitudesActivas: 0,
-          solicitudesFinalizadas: 0,
-          calificacionPromedio: 0.0,
-          totalRecaudado: 0.0,
-        );
-      });
-
-      final tecnicosFuture = ApiService.obtenerTecnicosAdmin().catchError((e) => <Tecnico>[]);
-      final categoriasFuture = ApiService.listarCategorias().catchError((e) => <Categoria>[]);
-      final solicitudesFuture = ApiService.obtenerSolicitudesAdmin().catchError((e) => <Solicitud>[]);
-
-      final results = await Future.wait([
-        statsFuture,
-        tecnicosFuture,
-        categoriasFuture,
-        solicitudesFuture,
-      ]);
-
-      if (mounted) {
-        setState(() {
-          _stats = results[0] as DashboardStats;
-          _tecnicos = results[1] as List<Tecnico>;
-          _categorias = results[2] as List<Categoria>;
-          _solicitudes = results[3] as List<Solicitud>;
-          _isLoading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
-    }
+    await _viewModel.cargarTodo();
   }
 
   void _cerrarSesion() async {
-    await SessionService.cerrarSesion();
+    await _viewModel.cerrarSesion();
     if (mounted) {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const LoginScreen()),
@@ -77,36 +56,29 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Future<void> _toggleVerificado(Tecnico tec) async {
-    try {
-      await ApiService.verificarTecnico(tec.idUsuario, !tec.dniVerificado);
-      _cargarTodo();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(tec.dniVerificado ? 'Verificación revocada' : '✅ Técnico validado con éxito'),
-            backgroundColor: tec.dniVerificado ? Colors.orange : const Color(0xFF10B981),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red),
-        );
-      }
+    final ok = await _viewModel.toggleVerificado(tec);
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(tec.dniVerificado ? 'Verificación revocada' : '✅ Técnico validado con éxito'),
+          backgroundColor: tec.dniVerificado ? Colors.orange : const Color(0xFF10B981),
+        ),
+      );
+    } else if (_viewModel.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: ${_viewModel.errorMessage}'), backgroundColor: Colors.red),
+      );
     }
   }
 
   Future<void> _toggleCategoria(Categoria cat) async {
-    try {
-      await ApiService.cambiarEstadoCategoria(cat.idCategoria, !cat.activo);
-      _cargarTodo();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red),
-        );
-      }
+    final ok = await _viewModel.toggleCategoria(cat);
+    if (!mounted) return;
+    if (!ok && _viewModel.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: ${_viewModel.errorMessage}'), backgroundColor: Colors.red),
+      );
     }
   }
 
@@ -157,24 +129,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             onPressed: () async {
               if (nombreCtrl.text.trim().isNotEmpty && slugCtrl.text.trim().isNotEmpty) {
                 Navigator.of(ctx).pop();
-                try {
-                  await ApiService.crearCategoria(
-                    nombre: nombreCtrl.text.trim(),
-                    slug: slugCtrl.text.trim(),
-                    icono: iconoCtrl.text.trim().isNotEmpty ? iconoCtrl.text.trim() : null,
+                final ok = await _viewModel.crearCategoria(
+                  nombre: nombreCtrl.text,
+                  slug: slugCtrl.text,
+                  icono: iconoCtrl.text,
+                );
+                if (!mounted) return;
+                if (ok) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('✅ Categoría creada exitosamente'), backgroundColor: Color(0xFF10B981)),
                   );
-                  _cargarTodo();
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('✅ Categoría creada exitosamente'), backgroundColor: Color(0xFF10B981)),
-                    );
-                  }
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red),
-                    );
-                  }
+                } else if (_viewModel.errorMessage != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Error: ${_viewModel.errorMessage}'), backgroundColor: Colors.red),
+                  );
                 }
               }
             },
@@ -448,6 +416,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   // ─── TAB 1: Validar Técnicos ─────────────────────────────────────────
   Widget _buildValidarTecnicosTab() {
+    if (_isLoading) return const SkeletonList(itemCount: 4);
     return RefreshIndicator(
       onRefresh: _cargarTodo,
       color: const Color(0xFF6366F1),
@@ -455,9 +424,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           ? const Center(child: Text('No hay técnicos registrados'))
           : ListView.separated(
               padding: const EdgeInsets.all(16),
-              itemCount: _tecnicos.length,
+              itemCount: _tecnicos.length + 1,
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (context, index) {
+                if (index == _tecnicos.length) {
+                  return PaginationBar(
+                    currentPage: _viewModel.tecnicosPage,
+                    hasNextPage: _viewModel.tecnicosHasNext,
+                    isLoading: _isLoading,
+                    onPrevious: _viewModel.tecnicosAnterior,
+                    onNext: _viewModel.tecnicosSiguiente,
+                  );
+                }
                 final t = _tecnicos[index];
                 return Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -543,10 +521,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             color: const Color(0xFF6366F1),
             child: ListView.separated(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemCount: _categorias.length,
+              itemCount: _viewModel.categoriasPaginadas.length + 1,
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (context, index) {
-                final cat = _categorias[index];
+                if (index == _viewModel.categoriasPaginadas.length) {
+                  return PaginationBar(
+                    currentPage: _viewModel.categoriasPage,
+                    hasNextPage: _viewModel.categoriasHasNext,
+                    totalPages: _viewModel.categoriasTotalPages,
+                    isLoading: _isLoading,
+                    onPrevious: _viewModel.categoriasAnterior,
+                    onNext: _viewModel.categoriasSiguiente,
+                  );
+                }
+                final cat = _viewModel.categoriasPaginadas[index];
                 return Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   color: Colors.white,
@@ -580,6 +568,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   // ─── TAB 3: Historial Solicitudes ───────────────────────────────────
   Widget _buildSolicitudesTab() {
+    if (_isLoading) return const SkeletonList(itemCount: 4);
     return RefreshIndicator(
       onRefresh: _cargarTodo,
       color: const Color(0xFF6366F1),
@@ -587,9 +576,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           ? const Center(child: Text('No hay solicitudes registradas'))
           : ListView.separated(
               padding: const EdgeInsets.all(16),
-              itemCount: _solicitudes.length,
+              itemCount: _solicitudes.length + 1,
               separatorBuilder: (_, _) => const SizedBox(height: 12),
               itemBuilder: (context, index) {
+                if (index == _solicitudes.length) {
+                  return PaginationBar(
+                    currentPage: _viewModel.solicitudesPage,
+                    hasNextPage: _viewModel.solicitudesHasNext,
+                    isLoading: _isLoading,
+                    onPrevious: _viewModel.solicitudesAnterior,
+                    onNext: _viewModel.solicitudesSiguiente,
+                  );
+                }
                 final sol = _solicitudes[index];
                 return Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),

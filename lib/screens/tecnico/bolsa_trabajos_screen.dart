@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
-import '../../core/services/api_service.dart';
 import '../../models/models.dart';
+import '../../viewmodels/bolsa_trabajos_viewmodel.dart';
+import '../../widgets/offline_banner.dart';
+import '../../widgets/pagination_bar.dart';
+import '../../widgets/skeleton_card.dart';
 
 class BolsaTrabajosScreen extends StatefulWidget {
   final VoidCallback? onIrBilletera;
@@ -12,25 +15,42 @@ class BolsaTrabajosScreen extends StatefulWidget {
 }
 
 class _BolsaTrabajosScreenState extends State<BolsaTrabajosScreen> {
-  List<Solicitud> _todas = [];
-  List<Solicitud> _filtradas = [];
-  Billetera? _billetera;
-  TecnicoPerfil? _perfil;
-  bool _isLoading = true;
-  bool _isProcessing = false;
-  String _filtroDistrito = '';
-
+  late final BolsaTrabajosViewModel _viewModel;
   final Map<String, TextEditingController> _ofertaControllers = {};
-  final Map<String, Negociacion?> _negociaciones = {};
+
+  List<Solicitud> get _filtradas => _viewModel.filtradas;
+  Billetera? get _billetera => _viewModel.billetera;
+  TecnicoPerfil? get _perfil => _viewModel.perfil;
+  bool get _isLoading => _viewModel.isLoading;
+  bool get _isProcessing => _viewModel.isProcessing;
+  Map<String, Negociacion?> get _negociaciones => _viewModel.negociaciones;
 
   @override
   void initState() {
     super.initState();
+    _viewModel = BolsaTrabajosViewModel();
+    _viewModel.addListener(_sincronizarControladores);
     _cargarTodo();
+  }
+
+  void _sincronizarControladores() {
+    if (!mounted) return;
+    for (var sol in _viewModel.todas) {
+      if (!_ofertaControllers.containsKey(sol.idSolicitud)) {
+        _ofertaControllers[sol.idSolicitud] = TextEditingController(
+          text: (sol.precioPactado != null && sol.precioPactado! > 0)
+              ? sol.precioPactado!.toStringAsFixed(2)
+              : '',
+        );
+      }
+    }
+    setState(() {});
   }
 
   @override
   void dispose() {
+    _viewModel.removeListener(_sincronizarControladores);
+    _viewModel.dispose();
     for (var ctrl in _ofertaControllers.values) {
       ctrl.dispose();
     }
@@ -38,55 +58,7 @@ class _BolsaTrabajosScreenState extends State<BolsaTrabajosScreen> {
   }
 
   Future<void> _cargarTodo() async {
-    setState(() => _isLoading = true);
-    try {
-      final perfilFuture = ApiService.obtenerPerfilTecnico();
-      final billeteraFuture = ApiService.obtenerBilletera();
-      final solsFuture = ApiService.obtenerSolicitudesDisponibles();
-
-      final results = await Future.wait([
-        perfilFuture,
-        billeteraFuture,
-        solsFuture,
-      ]);
-
-      _perfil = results[0] as TecnicoPerfil;
-      _billetera = results[1] as Billetera;
-      _todas = results[2] as List<Solicitud>;
-
-      _aplicarFiltro();
-
-      // Cargar negociaciones para cada solicitud
-      for (var sol in _todas) {
-        if (!_ofertaControllers.containsKey(sol.idSolicitud)) {
-          _ofertaControllers[sol.idSolicitud] = TextEditingController(
-            text: (sol.precioPactado != null && sol.precioPactado! > 0)
-                ? sol.precioPactado!.toStringAsFixed(2)
-                : '',
-          );
-        }
-        ApiService.obtenerMiNegociacion(sol.idSolicitud).then((neg) {
-          if (mounted) {
-            setState(() {
-              _negociaciones[sol.idSolicitud] = neg;
-            });
-          }
-        });
-      }
-
-      if (mounted) setState(() => _isLoading = false);
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  void _aplicarFiltro() {
-    if (_filtroDistrito.trim().isEmpty) {
-      _filtradas = List.from(_todas);
-    } else {
-      final query = _filtroDistrito.trim().toLowerCase();
-      _filtradas = _todas.where((s) => s.distrito.toLowerCase().contains(query)).toList();
-    }
+    await _viewModel.cargarTodo();
   }
 
   void _mostrarModalConfirmacionDescuento({
@@ -299,34 +271,23 @@ class _BolsaTrabajosScreenState extends State<BolsaTrabajosScreen> {
     required String tipoOperacion,
     String? idNegociacion,
   }) async {
-    setState(() => _isProcessing = true);
-    try {
-      if (tipoOperacion == 'OFERTA' || tipoOperacion == 'BASE' || tipoOperacion == 'ACEPTAR_CONTRAOFERTA') {
-        final neg = await ApiService.ofertarComoTecnico(sol.idSolicitud, monto);
-        if (mounted) {
-          setState(() {
-            _negociaciones[sol.idSolicitud] = neg;
-          });
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(tipoOperacion == 'ACEPTAR_CONTRAOFERTA'
-                  ? '✅ ¡Has aceptado el precio del cliente de S/ ${monto.toStringAsFixed(2)}!'
-                  : '✅ ¡Oferta enviada! Esperando a que el cliente revise y asigne.'),
-              backgroundColor: const Color(0xFF10B981),
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
+    if (tipoOperacion == 'OFERTA' || tipoOperacion == 'BASE' || tipoOperacion == 'ACEPTAR_CONTRAOFERTA') {
+      final ok = await _viewModel.postularAOfertar(sol.idSolicitud, monto);
+      if (!mounted) return;
+      if (ok) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text(tipoOperacion == 'ACEPTAR_CONTRAOFERTA'
+                ? '✅ ¡Has aceptado el precio del cliente de S/ ${monto.toStringAsFixed(2)}!'
+                : '✅ ¡Oferta enviada! Esperando a que el cliente revise y asigne.'),
+            backgroundColor: const Color(0xFF10B981),
+          ),
         );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isProcessing = false);
         _cargarTodo();
+      } else if (_viewModel.errorMessage != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: ${_viewModel.errorMessage}'), backgroundColor: Colors.red),
+        );
       }
     }
   }
@@ -364,23 +325,19 @@ class _BolsaTrabajosScreenState extends State<BolsaTrabajosScreen> {
               final monto = double.tryParse(ctrl.text.trim());
               if (monto == null || monto <= 0) return;
               Navigator.of(ctx).pop();
-              try {
-                final updated = await ApiService.ofertarComoTecnico(sol.idSolicitud, monto);
-                if (mounted) {
-                  setState(() => _negociaciones[sol.idSolicitud] = updated);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('✅ Contraoferta de S/ ${monto.toStringAsFixed(2)} enviada al cliente'),
-                      backgroundColor: const Color(0xFF10B981),
-                    ),
-                  );
-                }
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red),
-                  );
-                }
+              final ok = await _viewModel.postularAOfertar(sol.idSolicitud, monto);
+              if (!mounted) return;
+              if (ok) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('✅ Contraoferta de S/ ${monto.toStringAsFixed(2)} enviada al cliente'),
+                    backgroundColor: const Color(0xFF10B981),
+                  ),
+                );
+              } else if (_viewModel.errorMessage != null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Error: ${_viewModel.errorMessage}'), backgroundColor: Colors.red),
+                );
               }
             },
             style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF6366F1), foregroundColor: Colors.white),
@@ -431,14 +388,18 @@ class _BolsaTrabajosScreenState extends State<BolsaTrabajosScreen> {
         elevation: 0,
         automaticallyImplyLeading: false,
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: Color(0xFF6366F1)))
-          : RefreshIndicator(
-              onRefresh: _cargarTodo,
-              color: const Color(0xFF6366F1),
-              child: ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
+      body: Column(
+        children: [
+          const OfflineBanner(),
+          Expanded(
+            child: _isLoading
+                ? const SkeletonList(itemCount: 4)
+                : RefreshIndicator(
+                    onRefresh: _cargarTodo,
+                    color: const Color(0xFF6366F1),
+                    child: ListView(
+                      padding: const EdgeInsets.all(16),
+                      children: [
                   // Barra de búsqueda y filtro por distrito
                   Card(
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -450,12 +411,7 @@ class _BolsaTrabajosScreenState extends State<BolsaTrabajosScreen> {
                         children: [
                           Expanded(
                             child: TextField(
-                              onChanged: (val) {
-                                setState(() {
-                                  _filtroDistrito = val;
-                                  _aplicarFiltro();
-                                });
-                              },
+                              onChanged: (val) => _viewModel.setFiltroDistrito(val),
                               decoration: const InputDecoration(
                                 hintText: 'Filtrar por distrito...',
                                 prefixIcon: Icon(Icons.search_rounded, size: 20),
@@ -798,12 +754,7 @@ class _BolsaTrabajosScreenState extends State<BolsaTrabajosScreen> {
                                           ),
                                           const SizedBox(width: 6),
                                           IconButton(
-                                            onPressed: () async {
-                                              try {
-                                                await ApiService.rechazarNegociacion(neg.idNegociacion);
-                                                _cargarTodo();
-                                              } catch (_) {}
-                                            },
+                                            onPressed: () => _viewModel.rechazarNegociacion(neg.idNegociacion),
                                             icon: const Icon(Icons.close, color: Colors.red),
                                             tooltip: 'Rechazar',
                                           ),
@@ -847,9 +798,19 @@ class _BolsaTrabajosScreenState extends State<BolsaTrabajosScreen> {
                         ),
                       );
                     }),
+                    PaginationBar(
+                      currentPage: _viewModel.currentPage,
+                      hasNextPage: _viewModel.hasNextPage,
+                      isLoading: _isLoading,
+                      onPrevious: _viewModel.paginaAnterior,
+                      onNext: _viewModel.paginaSiguiente,
+                    ),
                 ],
               ),
             ),
+          ),
+        ],
+      ),
     );
   }
 }

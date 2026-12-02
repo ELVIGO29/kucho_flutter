@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import '../../core/services/api_service.dart';
 import '../../core/services/session_service.dart';
 import '../../models/models.dart';
+import '../../viewmodels/cliente_home_viewmodel.dart';
 import 'crear_solicitud_screen.dart';
 import 'mis_solicitudes_screen.dart';
 import '../auth/login_screen.dart';
@@ -14,6 +14,7 @@ class ClienteHomeScreen extends StatefulWidget {
 }
 
 class _ClienteHomeScreenState extends State<ClienteHomeScreen> {
+  late final ClienteHomeViewModel _viewModel;
   int _currentIndex = 0;
   String _nombreUsuario = 'Cliente';
   List<Categoria> _categorias = [];
@@ -54,12 +55,42 @@ class _ClienteHomeScreenState extends State<ClienteHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _viewModel = ClienteHomeViewModel();
+    _viewModel.addListener(_sincronizarConViewModel);
     _cargarDatos();
     _cargarPerfil();
   }
 
+  void _sincronizarConViewModel() {
+    if (!mounted) return;
+    setState(() {
+      _nombreUsuario = _viewModel.nombreUsuario;
+      _categorias = _viewModel.categorias;
+      _solicitudesActivas = _viewModel.solicitudesActivas;
+      _isLoading = _viewModel.isLoading;
+      _isLoadingPerfil = _viewModel.isLoadingPerfil;
+      _isSavingPerfil = _viewModel.isSavingPerfil;
+      if (_viewModel.perfil != null && _viewModel.perfil != _perfil) {
+        final esCargaInicial = _perfil == null;
+        _perfil = _viewModel.perfil;
+        if (esCargaInicial) {
+          _nombreCtrl.text = _viewModel.perfil!.nombre;
+          _telefonoCtrl.text = _viewModel.perfil!.telefono ?? '';
+          _correoCtrl.text = _viewModel.perfil!.correo ?? '';
+          _distritoCtrl.text = _viewModel.perfil!.distrito ?? '';
+          _numDocCtrl.text = _viewModel.perfil!.numeroDocumento ?? '';
+          if (_viewModel.perfil!.tipoDocumento != null && _tiposDoc.contains(_viewModel.perfil!.tipoDocumento)) {
+            _tipoDoc = _viewModel.perfil!.tipoDocumento!;
+          }
+        }
+      }
+    });
+  }
+
   @override
   void dispose() {
+    _viewModel.removeListener(_sincronizarConViewModel);
+    _viewModel.dispose();
     _nombreCtrl.dispose();
     _telefonoCtrl.dispose();
     _correoCtrl.dispose();
@@ -69,89 +100,34 @@ class _ClienteHomeScreenState extends State<ClienteHomeScreen> {
   }
 
   Future<void> _cargarDatos() async {
-    setState(() => _isLoading = true);
-    final nombre = await SessionService.getNombre();
-    if (nombre != null && mounted) setState(() => _nombreUsuario = nombre);
-
-    try {
-      final cats = await ApiService.listarCategorias();
-      final sols = await ApiService.obtenerMisSolicitudes();
-      if (mounted) {
-        setState(() {
-          _categorias = cats.where((c) => c.activo).toList();
-          _solicitudesActivas = sols
-              .where((s) => s.estado != 'FINALIZADO' && s.estado != 'CANCELADO')
-              .toList();
-          _isLoading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
-    }
+    await _viewModel.cargarDatos();
   }
 
   Future<void> _cargarPerfil() async {
-    setState(() => _isLoadingPerfil = true);
-    try {
-      final p = await ApiService.obtenerPerfilCliente();
-      if (mounted) {
-        setState(() {
-          _perfil = p;
-          _nombreCtrl.text = p.nombre;
-          _telefonoCtrl.text = p.telefono ?? '';
-          _correoCtrl.text = p.correo ?? '';
-          _distritoCtrl.text = p.distrito ?? '';
-          _numDocCtrl.text = p.numeroDocumento ?? '';
-          if (p.tipoDocumento != null && _tiposDoc.contains(p.tipoDocumento)) {
-            _tipoDoc = p.tipoDocumento!;
-          }
-          _nombreUsuario = p.nombre;
-          _isLoadingPerfil = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _isLoadingPerfil = false);
-    }
+    await _viewModel.cargarPerfil();
   }
 
   Future<void> _guardarPerfil() async {
-    if (_nombreCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('El nombre es obligatorio'), backgroundColor: Colors.red),
-      );
-      return;
-    }
+    final ok = await _viewModel.guardarPerfil(
+      nombre: _nombreCtrl.text.trim(),
+      correo: _correoCtrl.text.trim(),
+      distrito: _distritoCtrl.text.trim(),
+      tipoDocumento: _tipoDoc,
+      numeroDocumento: _numDocCtrl.text.trim(),
+    );
 
-    setState(() => _isSavingPerfil = true);
-    try {
-      final updated = await ApiService.actualizarPerfilCliente(
-        nombre: _nombreCtrl.text.trim(),
-        correo: _correoCtrl.text.trim(),
-        distrito: _distritoCtrl.text.trim(),
-        tipoDocumento: _tipoDoc,
-        numeroDocumento: _numDocCtrl.text.trim(),
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('✅ Perfil actualizado exitosamente'),
+          backgroundColor: Color(0xFF10B981),
+        ),
       );
-      await SessionService.guardarNombre(updated.nombre);
-      if (mounted) {
-        setState(() {
-          _perfil = updated;
-          _nombreUsuario = updated.nombre;
-          _isSavingPerfil = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('✅ Perfil actualizado exitosamente'),
-            backgroundColor: Color(0xFF10B981),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isSavingPerfil = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red),
-        );
-      }
+    } else if (_viewModel.perfilError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_viewModel.perfilError!), backgroundColor: Colors.red),
+      );
     }
   }
 

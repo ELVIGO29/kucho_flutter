@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
-import '../../core/services/api_service.dart';
-import '../../core/services/session_service.dart';
 import '../../models/models.dart';
+import '../../viewmodels/tecnico_perfil_viewmodel.dart';
 import '../auth/login_screen.dart';
 
 class TecnicoPerfilScreen extends StatefulWidget {
@@ -14,10 +13,12 @@ class TecnicoPerfilScreen extends StatefulWidget {
 }
 
 class _TecnicoPerfilScreenState extends State<TecnicoPerfilScreen> {
+  late final TecnicoPerfilViewModel _viewModel;
   TecnicoPerfil? _perfil;
-  bool _isLoading = true;
-  bool _isSavingPerfil = false;
-  bool _isSavingDoc = false;
+
+  bool get _isLoading => _viewModel.isLoading;
+  bool get _isSavingPerfil => _viewModel.isSavingPerfil;
+  bool get _isSavingDoc => _viewModel.isSavingDoc;
 
   final TextEditingController _bioCtrl = TextEditingController();
   final TextEditingController _zonasCtrl = TextEditingController();
@@ -28,11 +29,32 @@ class _TecnicoPerfilScreenState extends State<TecnicoPerfilScreen> {
   @override
   void initState() {
     super.initState();
+    _viewModel = TecnicoPerfilViewModel();
+    _viewModel.addListener(_sincronizarConViewModel);
     _cargarPerfil();
+  }
+
+  void _sincronizarConViewModel() {
+    if (!mounted) return;
+    if (_viewModel.perfil != null && _viewModel.perfil != _perfil) {
+      final esCargaInicial = _perfil == null;
+      _perfil = _viewModel.perfil;
+      if (esCargaInicial) {
+        _bioCtrl.text = _perfil!.biografia ?? '';
+        _zonasCtrl.text = _perfil!.zonas.join(', ');
+        _numDocCtrl.text = _perfil!.numeroDocumento ?? '';
+        if (_perfil!.tipoDocumento != null && _tiposDoc.contains(_perfil!.tipoDocumento)) {
+          _tipoDoc = _perfil!.tipoDocumento!;
+        }
+      }
+    }
+    setState(() {});
   }
 
   @override
   void dispose() {
+    _viewModel.removeListener(_sincronizarConViewModel);
+    _viewModel.dispose();
     _bioCtrl.dispose();
     _zonasCtrl.dispose();
     _numDocCtrl.dispose();
@@ -40,101 +62,53 @@ class _TecnicoPerfilScreenState extends State<TecnicoPerfilScreen> {
   }
 
   Future<void> _cargarPerfil() async {
-    setState(() => _isLoading = true);
-    try {
-      final p = await ApiService.obtenerPerfilTecnico();
-      if (mounted) {
-        setState(() {
-          _perfil = p;
-          _bioCtrl.text = p.biografia ?? '';
-          _zonasCtrl.text = p.zonas.join(', ');
-          _numDocCtrl.text = p.numeroDocumento ?? '';
-          if (p.tipoDocumento != null && _tiposDoc.contains(p.tipoDocumento)) {
-            _tipoDoc = p.tipoDocumento!;
-          }
-          _isLoading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
-    }
+    await _viewModel.cargarPerfil();
   }
 
   Future<void> _guardarInfoProfesional() async {
-    setState(() => _isSavingPerfil = true);
-    try {
-      final zonasList = _zonasCtrl.text
-          .split(',')
-          .map((s) => s.trim())
-          .where((s) => s.isNotEmpty)
-          .toList();
+    final ok = await _viewModel.guardarInfoProfesional(
+      biografia: _bioCtrl.text,
+      zonasRaw: _zonasCtrl.text,
+    );
 
-      final updated = await ApiService.actualizarPerfilTecnico(
-        biografia: _bioCtrl.text.trim(),
-        zonas: zonasList,
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('✅ Información profesional guardada'),
+          backgroundColor: Color(0xFF10B981),
+        ),
       );
-
-      if (mounted) {
-        setState(() {
-          _perfil = updated;
-          _isSavingPerfil = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('✅ Información profesional guardada'),
-            backgroundColor: Color(0xFF10B981),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isSavingPerfil = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red),
-        );
-      }
+    } else if (_viewModel.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: ${_viewModel.errorMessage}'), backgroundColor: Colors.red),
+      );
     }
   }
 
   Future<void> _guardarDocumento() async {
-    if (_numDocCtrl.text.trim().isEmpty) {
+    final ok = await _viewModel.guardarDocumento(
+      tipoDocumento: _tipoDoc,
+      numeroDocumento: _numDocCtrl.text,
+    );
+
+    if (!mounted) return;
+    if (ok) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Ingresa el número de documento'), backgroundColor: Colors.red),
+        const SnackBar(
+          content: Text('✅ Documento registrado para validación'),
+          backgroundColor: Color(0xFF10B981),
+        ),
       );
-      return;
-    }
-
-    setState(() => _isSavingDoc = true);
-    try {
-      final updated = await ApiService.registrarDocumentoTecnico(
-        tipoDocumento: _tipoDoc,
-        numeroDocumento: _numDocCtrl.text.trim(),
+    } else if (_viewModel.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_viewModel.errorMessage!), backgroundColor: Colors.red),
       );
-
-      if (mounted) {
-        setState(() {
-          _perfil = updated;
-          _isSavingDoc = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('✅ Documento registrado para validación'),
-            backgroundColor: Color(0xFF10B981),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isSavingDoc = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red),
-        );
-      }
     }
   }
 
   void _cerrarSesion() async {
-    await SessionService.cerrarSesion();
+    await _viewModel.cerrarSesion();
     if (mounted) {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const LoginScreen()),

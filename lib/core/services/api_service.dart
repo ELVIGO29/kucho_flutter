@@ -1,10 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../constants/api_constants.dart';
+import '../services/offline_sync_service.dart';
 import '../services/session_service.dart';
 import '../../models/models.dart';
 
 class ApiService {
+  static bool _isNetworkError(Object e) =>
+      e is SocketException || e is TimeoutException || e is http.ClientException;
   static Future<Map<String, String>> _getHeaders({bool auth = true}) async {
     final headers = <String, String>{
       'Content-Type': 'application/json',
@@ -111,34 +116,69 @@ class ApiService {
   // --- CATEGORÍAS ---
   // ==========================================
   static Future<List<Categoria>> listarCategorias() async {
-    final response = await http.get(
-      Uri.parse(ApiConstants.categorias),
-      headers: await _getHeaders(),
-    );
+    try {
+      final response = await http
+          .get(Uri.parse(ApiConstants.categorias), headers: await _getHeaders())
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      final List<dynamic> list = jsonDecode(utf8.decode(response.bodyBytes));
-      return list.map((item) => Categoria.fromJson(item)).toList();
-    } else {
+      if (response.statusCode == 200) {
+        final raw = utf8.decode(response.bodyBytes);
+        await OfflineSyncService.saveCache('categorias', raw);
+        final List<dynamic> list = jsonDecode(raw);
+        return list.map((item) => Categoria.fromJson(item)).toList();
+      }
       throw Exception('Error al cargar categorías');
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        final cached = await OfflineSyncService.readCache('categorias');
+        if (cached != null) {
+          final List<dynamic> list = jsonDecode(cached);
+          return list.map((item) => Categoria.fromJson(item)).toList();
+        }
+      }
+      rethrow;
     }
   }
 
   // ==========================================
   // --- CLIENTE ---
   // ==========================================
-  static Future<List<Solicitud>> obtenerMisSolicitudes() async {
-    final response = await http.get(
-      Uri.parse('${ApiConstants.misSolicitudes}?page=0&size=50'),
-      headers: await _getHeaders(),
-    );
+  static Future<List<Solicitud>> obtenerMisSolicitudes({int page = 0, int size = 10}) async {
+    try {
+      await OfflineSyncService.sincronizarTodo();
+      final response = await http
+          .get(
+            Uri.parse('${ApiConstants.misSolicitudes}?page=$page&size=$size'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      final dynamic body = jsonDecode(utf8.decode(response.bodyBytes));
-      final List<dynamic> list = body is List ? body : (body['content'] ?? []);
-      return list.map((item) => Solicitud.fromJson(item)).toList();
-    } else {
-      throw Exception('Error al obtener solicitudes');
+      if (response.statusCode == 200) {
+        final raw = utf8.decode(response.bodyBytes);
+        if (page == 0) await OfflineSyncService.saveCache('mis_solicitudes', raw);
+        final dynamic body = jsonDecode(raw);
+        final List<dynamic> list = body is List ? body : (body['content'] ?? []);
+        final remotas = list.map((item) => Solicitud.fromJson(item)).toList();
+        if (page == 0) {
+          final pendientes = await OfflineSyncService.getPendingSolicitudes();
+          return [...pendientes, ...remotas];
+        }
+        return remotas;
+      } else {
+        throw Exception('Error al obtener solicitudes');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        final pendientes = page == 0 ? await OfflineSyncService.getPendingSolicitudes() : <Solicitud>[];
+        final cached = await OfflineSyncService.readCache('mis_solicitudes');
+        if (cached != null) {
+          final dynamic body = jsonDecode(cached);
+          final List<dynamic> list = body is List ? body : (body['content'] ?? []);
+          return [...pendientes, ...list.map((item) => Solicitud.fromJson(item))];
+        }
+        if (pendientes.isNotEmpty) return pendientes;
+      }
+      rethrow;
     }
   }
 
@@ -147,35 +187,76 @@ class ApiService {
     required String descripcion,
     required String distrito,
     String? referenciaDireccion,
+    double? latitud,
+    double? longitud,
     double? precioPactado,
+    String nombreCategoria = 'Servicio General',
   }) async {
-    final response = await http.post(
-      Uri.parse(ApiConstants.solicitudes),
-      headers: await _getHeaders(),
-      body: jsonEncode({
-        'idCategoria': idCategoria,
-        'descripcion': descripcion.trim(),
-        'distrito': distrito.trim(),
-        'referenciaDireccion': referenciaDireccion?.trim(),
-        'precioPactado': precioPactado,
-      }),
-    );
+    try {
+      final response = await http
+          .post(
+            Uri.parse(ApiConstants.solicitudes),
+            headers: await _getHeaders(),
+            body: jsonEncode({
+              'idCategoria': idCategoria,
+              'descripcion': descripcion.trim(),
+              'distrito': distrito.trim(),
+              'referenciaDireccion': referenciaDireccion?.trim(),
+              'latitud': latitud,
+              'longitud': longitud,
+              'precioPactado': precioPactado,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200 || response.statusCode == 201) {
-      return Solicitud.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
-    } else {
-      throw Exception('Error al crear la solicitud');
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return Solicitud.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
+      } else {
+        throw Exception('Error al crear la solicitud');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        return OfflineSyncService.enqueueSolicitud(
+          idCategoria: idCategoria,
+          nombreCategoria: nombreCategoria,
+          descripcion: descripcion,
+          distrito: distrito,
+          referenciaDireccion: referenciaDireccion,
+          latitud: latitud,
+          longitud: longitud,
+          precioPactado: precioPactado,
+        );
+      }
+      rethrow;
     }
   }
 
   static Future<void> cancelarSolicitud(String idSolicitud) async {
-    final response = await http.delete(
-      Uri.parse('${ApiConstants.solicitudes}/$idSolicitud/cancelar'),
-      headers: await _getHeaders(),
-    );
+    try {
+      final response = await http
+          .delete(
+            Uri.parse('${ApiConstants.solicitudes}/$idSolicitud/cancelar'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode != 200 && response.statusCode != 204) {
-      throw Exception('Error al cancelar la solicitud');
+      if (response.statusCode != 200 && response.statusCode != 204) {
+        String msg = 'Error al cancelar la solicitud';
+        try {
+          final err = jsonDecode(utf8.decode(response.bodyBytes));
+          msg = err['message'] ?? err['error'] ?? msg;
+        } catch (_) {}
+        throw Exception(msg);
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'CANCELAR_SOLICITUD',
+          targetId: idSolicitud,
+        );
+        return;
+      }
+      rethrow;
     }
   }
 
@@ -184,18 +265,37 @@ class ApiService {
     required int puntuacion,
     required String comentario,
   }) async {
-    final response = await http.post(
-      Uri.parse(ApiConstants.resenas),
-      headers: await _getHeaders(),
-      body: jsonEncode({
-        'idSolicitud': idSolicitud,
-        'puntuacion': puntuacion,
-        'comentario': comentario.trim(),
-      }),
-    );
+    final payload = jsonEncode({
+      'idSolicitud': idSolicitud,
+      'puntuacion': puntuacion,
+      'comentario': comentario.trim(),
+    });
+    try {
+      final response = await http
+          .post(
+            Uri.parse(ApiConstants.resenas),
+            headers: await _getHeaders(),
+            body: payload,
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode != 200 && response.statusCode != 201) {
-      throw Exception('Error al registrar calificación');
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        String msg = 'Error al registrar calificación';
+        try {
+          final err = jsonDecode(utf8.decode(response.bodyBytes));
+          msg = err['message'] ?? err['error'] ?? msg;
+        } catch (_) {}
+        throw Exception(msg);
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'CREAR_RESENA',
+          targetId: payload,
+        );
+        return;
+      }
+      rethrow;
     }
   }
 
@@ -244,70 +344,156 @@ class ApiService {
   // ==========================================
   // --- TÉCNICO ---
   // ==========================================
-  static Future<List<Solicitud>> obtenerSolicitudesDisponibles({String? distrito}) async {
-    String url = '${ApiConstants.solicitudesDisponibles}?page=0&size=50';
+  static Future<List<Solicitud>> obtenerSolicitudesDisponibles({
+    String? distrito,
+    int page = 0,
+    int size = 10,
+  }) async {
+    String url = '${ApiConstants.solicitudesDisponibles}?page=$page&size=$size';
     if (distrito != null && distrito.isNotEmpty && distrito != 'Todos') {
       url += '&distrito=${Uri.encodeComponent(distrito)}';
     }
 
-    final response = await http.get(Uri.parse(url), headers: await _getHeaders());
+    try {
+      await OfflineSyncService.sincronizarTodo();
+      final response = await http
+          .get(Uri.parse(url), headers: await _getHeaders())
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      final dynamic body = jsonDecode(utf8.decode(response.bodyBytes));
-      final List<dynamic> list = body is List ? body : (body['content'] ?? []);
-      return list.map((item) => Solicitud.fromJson(item)).toList();
-    } else {
-      throw Exception('Error al obtener bolsa de trabajo');
+      if (response.statusCode == 200) {
+        final raw = utf8.decode(response.bodyBytes);
+        if (page == 0 && (distrito == null || distrito.isEmpty || distrito == 'Todos')) {
+          await OfflineSyncService.saveCache('solicitudes_disponibles', raw);
+        }
+        final dynamic body = jsonDecode(raw);
+        final List<dynamic> list = body is List ? body : (body['content'] ?? []);
+        return list.map((item) => Solicitud.fromJson(item)).toList();
+      } else {
+        throw Exception('Error al obtener bolsa de trabajo');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        final cached = await OfflineSyncService.readCache('solicitudes_disponibles');
+        if (cached != null) {
+          final dynamic body = jsonDecode(cached);
+          final List<dynamic> list = body is List ? body : (body['content'] ?? []);
+          return list.map((item) => Solicitud.fromJson(item)).toList();
+        }
+      }
+      rethrow;
     }
   }
 
-  static Future<List<Solicitud>> obtenerMisTrabajos() async {
-    final response = await http.get(
-      Uri.parse('${ApiConstants.misTrabajos}?page=0&size=50'),
-      headers: await _getHeaders(),
-    );
+  static Future<List<Solicitud>> obtenerMisTrabajos({int page = 0, int size = 10}) async {
+    try {
+      await OfflineSyncService.sincronizarTodo();
+      final response = await http
+          .get(
+            Uri.parse('${ApiConstants.misTrabajos}?page=$page&size=$size'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      final dynamic body = jsonDecode(utf8.decode(response.bodyBytes));
-      final List<dynamic> list = body is List ? body : (body['content'] ?? []);
-      return list.map((item) => Solicitud.fromJson(item)).toList();
-    } else {
-      throw Exception('Error al cargar mis trabajos');
+      if (response.statusCode == 200) {
+        final raw = utf8.decode(response.bodyBytes);
+        if (page == 0) await OfflineSyncService.saveCache('mis_trabajos', raw);
+        final dynamic body = jsonDecode(raw);
+        final List<dynamic> list = body is List ? body : (body['content'] ?? []);
+        return list.map((item) => Solicitud.fromJson(item)).toList();
+      } else {
+        throw Exception('Error al cargar mis trabajos');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        final cached = await OfflineSyncService.readCache('mis_trabajos');
+        if (cached != null) {
+          final dynamic body = jsonDecode(cached);
+          final List<dynamic> list = body is List ? body : (body['content'] ?? []);
+          return list.map((item) => Solicitud.fromJson(item)).toList();
+        }
+      }
+      rethrow;
     }
   }
 
   static Future<void> aceptarSolicitud(String idSolicitud) async {
-    final response = await http.post(
-      Uri.parse('${ApiConstants.solicitudes}/$idSolicitud/aceptar'),
-      headers: await _getHeaders(),
-    );
+    try {
+      final response = await http
+          .post(
+            Uri.parse('${ApiConstants.solicitudes}/$idSolicitud/aceptar'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode != 200 && response.statusCode != 201) {
-      throw Exception('No se pudo aceptar la solicitud');
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        throw Exception('No se pudo aceptar la solicitud');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'ACEPTAR_SOLICITUD',
+          targetId: idSolicitud,
+        );
+        return;
+      }
+      rethrow;
     }
   }
 
   static Future<void> actualizarEstadoSolicitud(String idSolicitud, String nuevoEstado) async {
-    final response = await http.put(
-      Uri.parse('${ApiConstants.solicitudes}/$idSolicitud/estado'),
-      headers: await _getHeaders(),
-      body: jsonEncode({'estado': nuevoEstado.toUpperCase()}),
-    );
+    try {
+      final response = await http
+          .put(
+            Uri.parse('${ApiConstants.solicitudes}/$idSolicitud/estado'),
+            headers: await _getHeaders(),
+            body: jsonEncode({'estado': nuevoEstado.toUpperCase()}),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode != 200 && response.statusCode != 204) {
-      throw Exception('Error al actualizar estado del servicio');
+      if (response.statusCode != 200 && response.statusCode != 204) {
+        throw Exception('Error al actualizar estado del servicio');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'ACTUALIZAR_ESTADO_SOLICITUD',
+          targetId: '$idSolicitud|${nuevoEstado.toUpperCase()}',
+        );
+        final cached = await OfflineSyncService.readCache('mis_trabajos');
+        if (cached != null) {
+          final dynamic body = jsonDecode(cached);
+          final List<dynamic> list = body is List ? body : (body['content'] ?? []);
+          for (final item in list) {
+            if (item is Map<String, dynamic> && item['idSolicitud'] == idSolicitud) {
+              item['estado'] = nuevoEstado.toUpperCase();
+            }
+          }
+          await OfflineSyncService.saveCache('mis_trabajos', jsonEncode(list));
+        }
+        return;
+      }
+      rethrow;
     }
   }
 
   static Future<Billetera> obtenerBilletera() async {
-    final response = await http.get(
-      Uri.parse(ApiConstants.billetera),
-      headers: await _getHeaders(),
-    );
+    try {
+      final response = await http
+          .get(Uri.parse(ApiConstants.billetera), headers: await _getHeaders())
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      return Billetera.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
-    } else {
+      if (response.statusCode == 200) {
+        final raw = utf8.decode(response.bodyBytes);
+        await OfflineSyncService.saveCache('billetera', raw);
+        return Billetera.fromJson(jsonDecode(raw));
+      } else {
+        return Billetera(saldoActual: 0.0, transacciones: []);
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        final cached = await OfflineSyncService.readCache('billetera');
+        if (cached != null) return Billetera.fromJson(jsonDecode(cached));
+      }
       return Billetera(saldoActual: 0.0, transacciones: []);
     }
   }
@@ -328,15 +514,24 @@ class ApiService {
   }
 
   static Future<TecnicoPerfil> obtenerPerfilTecnico() async {
-    final response = await http.get(
-      Uri.parse('${ApiConstants.tecnicos}/perfil'),
-      headers: await _getHeaders(),
-    );
+    try {
+      final response = await http
+          .get(Uri.parse('${ApiConstants.tecnicos}/perfil'), headers: await _getHeaders())
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      return TecnicoPerfil.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
-    } else {
-      throw Exception('Error al cargar perfil del técnico');
+      if (response.statusCode == 200) {
+        final raw = utf8.decode(response.bodyBytes);
+        await OfflineSyncService.saveCache('tecnico_perfil', raw);
+        return TecnicoPerfil.fromJson(jsonDecode(raw));
+      } else {
+        throw Exception('Error al cargar perfil del técnico');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        final cached = await OfflineSyncService.readCache('tecnico_perfil');
+        if (cached != null) return TecnicoPerfil.fromJson(jsonDecode(cached));
+      }
+      rethrow;
     }
   }
 
@@ -388,89 +583,201 @@ class ApiService {
   // ==========================================
   static Future<Negociacion?> obtenerMiNegociacion(String idSolicitud) async {
     try {
-      final response = await http.get(
-        Uri.parse('${ApiConstants.negociaciones}/solicitud/$idSolicitud/mi-negociacion'),
-        headers: await _getHeaders(),
-      );
+      final response = await http
+          .get(
+            Uri.parse('${ApiConstants.negociaciones}/solicitud/$idSolicitud/mi-negociacion'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
-        return Negociacion.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
+        final raw = utf8.decode(response.bodyBytes);
+        await OfflineSyncService.saveCache('mi_neg_$idSolicitud', raw);
+        return Negociacion.fromJson(jsonDecode(raw));
       }
       return null;
     } catch (_) {
+      final cached = await OfflineSyncService.readCache('mi_neg_$idSolicitud');
+      if (cached != null) return Negociacion.fromJson(jsonDecode(cached));
       return null;
     }
   }
 
   static Future<Negociacion> ofertarComoTecnico(String idSolicitud, double monto) async {
-    final response = await http.post(
-      Uri.parse('${ApiConstants.negociaciones}/solicitud/$idSolicitud/ofertar'),
-      headers: await _getHeaders(),
-      body: jsonEncode({'precio': monto, 'monto': monto}),
-    );
+    try {
+      final response = await http
+          .post(
+            Uri.parse('${ApiConstants.negociaciones}/solicitud/$idSolicitud/ofertar'),
+            headers: await _getHeaders(),
+            body: jsonEncode({'precio': monto, 'monto': monto}),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200 || response.statusCode == 201) {
-      return Negociacion.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
-    } else {
-      final err = jsonDecode(utf8.decode(response.bodyBytes));
-      throw Exception(err['message'] ?? err['error'] ?? 'Error al enviar oferta');
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        final raw = utf8.decode(response.bodyBytes);
+        await OfflineSyncService.saveCache('mi_neg_$idSolicitud', raw);
+        return Negociacion.fromJson(jsonDecode(raw));
+      } else {
+        final err = jsonDecode(utf8.decode(response.bodyBytes));
+        throw Exception(err['message'] ?? err['error'] ?? 'Error al enviar oferta');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'OFERTAR_TECNICO',
+          targetId: idSolicitud,
+          monto: monto,
+        );
+        final localNeg = Negociacion(
+          idNegociacion: 'ACT-${DateTime.now().millisecondsSinceEpoch}',
+          idSolicitud: idSolicitud,
+          idTecnico: '',
+          nombreTecnico: 'Pendiente de sincronización',
+          precioActual: monto,
+          ultimoEnOfertar: 'TECNICO',
+          estado: 'PENDIENTE_SYNC',
+          fechaActualizacion: DateTime.now().toIso8601String(),
+        );
+        await OfflineSyncService.saveCache(
+          'mi_neg_$idSolicitud',
+          jsonEncode({
+            'idNegociacion': localNeg.idNegociacion,
+            'idSolicitud': localNeg.idSolicitud,
+            'idTecnico': localNeg.idTecnico,
+            'nombreTecnico': localNeg.nombreTecnico,
+            'precioActual': localNeg.precioActual,
+            'ultimoEnOfertar': localNeg.ultimoEnOfertar,
+            'estado': localNeg.estado,
+            'fechaActualizacion': localNeg.fechaActualizacion,
+          }),
+        );
+        return localNeg;
+      }
+      rethrow;
     }
   }
 
   static Future<Negociacion> contraofertar(String idNegociacion, double monto) async {
-    final response = await http.put(
-      Uri.parse('${ApiConstants.negociaciones}/$idNegociacion/contraofertar'),
-      headers: await _getHeaders(),
-      body: jsonEncode({'precio': monto, 'monto': monto}),
-    );
+    try {
+      final response = await http
+          .put(
+            Uri.parse('${ApiConstants.negociaciones}/$idNegociacion/contraofertar'),
+            headers: await _getHeaders(),
+            body: jsonEncode({'precio': monto, 'monto': monto}),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      return Negociacion.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
-    } else {
-      final err = jsonDecode(utf8.decode(response.bodyBytes));
-      throw Exception(err['message'] ?? err['error'] ?? 'Error al enviar contraoferta');
+      if (response.statusCode == 200) {
+        return Negociacion.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
+      } else {
+        final err = jsonDecode(utf8.decode(response.bodyBytes));
+        throw Exception(err['message'] ?? err['error'] ?? 'Error al enviar contraoferta');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'CONTRAOFERTAR_CLIENTE',
+          targetId: idNegociacion,
+          monto: monto,
+        );
+        return Negociacion(
+          idNegociacion: idNegociacion,
+          idSolicitud: '',
+          idTecnico: '',
+          nombreTecnico: 'Pendiente de sincronización',
+          precioActual: monto,
+          ultimoEnOfertar: 'CLIENTE',
+          estado: 'PENDIENTE_SYNC',
+          fechaActualizacion: DateTime.now().toIso8601String(),
+        );
+      }
+      rethrow;
     }
   }
 
   static Future<Negociacion> aceptarNegociacion(String idNegociacion) async {
-    final response = await http.put(
-      Uri.parse('${ApiConstants.negociaciones}/$idNegociacion/aceptar'),
-      headers: await _getHeaders(),
-    );
+    try {
+      final response = await http
+          .put(
+            Uri.parse('${ApiConstants.negociaciones}/$idNegociacion/aceptar'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      return Negociacion.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
-    } else {
-      final err = jsonDecode(utf8.decode(response.bodyBytes));
-      throw Exception(err['message'] ?? err['error'] ?? 'Error al aceptar negociación');
+      if (response.statusCode == 200) {
+        return Negociacion.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
+      } else {
+        final err = jsonDecode(utf8.decode(response.bodyBytes));
+        throw Exception(err['message'] ?? err['error'] ?? 'Error al aceptar negociación');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'ACEPTAR_NEGOCIACION',
+          targetId: idNegociacion,
+        );
+        return Negociacion(
+          idNegociacion: idNegociacion,
+          idSolicitud: '',
+          idTecnico: '',
+          nombreTecnico: 'Pendiente de sincronización',
+          precioActual: 0.0,
+          ultimoEnOfertar: 'CLIENTE',
+          estado: 'PENDIENTE_SYNC',
+          fechaActualizacion: DateTime.now().toIso8601String(),
+        );
+      }
+      rethrow;
     }
   }
 
   static Future<void> rechazarNegociacion(String idNegociacion) async {
-    final response = await http.put(
-      Uri.parse('${ApiConstants.negociaciones}/$idNegociacion/rechazar'),
-      headers: await _getHeaders(),
-    );
+    try {
+      final response = await http
+          .put(
+            Uri.parse('${ApiConstants.negociaciones}/$idNegociacion/rechazar'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode != 200 && response.statusCode != 204) {
-      final err = jsonDecode(utf8.decode(response.bodyBytes));
-      throw Exception(err['message'] ?? err['error'] ?? 'Error al rechazar negociación');
+      if (response.statusCode != 200 && response.statusCode != 204) {
+        final err = jsonDecode(utf8.decode(response.bodyBytes));
+        throw Exception(err['message'] ?? err['error'] ?? 'Error al rechazar negociación');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'RECHAZAR_NEGOCIACION',
+          targetId: idNegociacion,
+        );
+        return;
+      }
+      rethrow;
     }
   }
 
   static Future<List<Negociacion>> obtenerNegociacionesPorSolicitud(String idSolicitud) async {
     try {
-      final response = await http.get(
-        Uri.parse('${ApiConstants.negociaciones}/solicitud/$idSolicitud'),
-        headers: await _getHeaders(),
-      );
+      final response = await http
+          .get(
+            Uri.parse('${ApiConstants.negociaciones}/solicitud/$idSolicitud'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
-        final List<dynamic> list = jsonDecode(utf8.decode(response.bodyBytes));
+        final raw = utf8.decode(response.bodyBytes);
+        await OfflineSyncService.saveCache('negs_sol_$idSolicitud', raw);
+        final List<dynamic> list = jsonDecode(raw);
         return list.map((e) => Negociacion.fromJson(e)).toList();
       }
       return [];
     } catch (_) {
+      final cached = await OfflineSyncService.readCache('negs_sol_$idSolicitud');
+      if (cached != null) {
+        final List<dynamic> list = jsonDecode(cached);
+        return list.map((e) => Negociacion.fromJson(e)).toList();
+      }
       return [];
     }
   }
@@ -516,42 +823,91 @@ class ApiService {
   // --- ADMIN ---
   // ==========================================
   static Future<DashboardStats> obtenerAdminStats() async {
-    final response = await http.get(
-      Uri.parse(ApiConstants.adminStats),
-      headers: await _getHeaders(),
-    );
+    try {
+      await OfflineSyncService.sincronizarTodo();
+      final response = await http
+          .get(Uri.parse(ApiConstants.adminStats), headers: await _getHeaders())
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      return DashboardStats.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
-    } else {
-      throw Exception('Error al cargar métricas de administrador (${response.statusCode})');
+      if (response.statusCode == 200) {
+        final raw = utf8.decode(response.bodyBytes);
+        await OfflineSyncService.saveCache('admin_stats', raw);
+        return DashboardStats.fromJson(jsonDecode(raw));
+      } else {
+        throw Exception('Error al cargar métricas de administrador (${response.statusCode})');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        final cached = await OfflineSyncService.readCache('admin_stats');
+        if (cached != null) return DashboardStats.fromJson(jsonDecode(cached));
+      }
+      rethrow;
     }
   }
 
-  static Future<List<Tecnico>> obtenerTecnicosAdmin() async {
-    final response = await http.get(
-      Uri.parse(ApiConstants.tecnicos),
-      headers: await _getHeaders(),
-    );
+  static Future<List<Tecnico>> obtenerTecnicosAdmin({int page = 0, int size = 10}) async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${ApiConstants.tecnicos}?page=$page&size=$size'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      final List<dynamic> list = jsonDecode(utf8.decode(response.bodyBytes));
-      return list.map((item) => Tecnico.fromJson(item)).toList();
-    } else {
+      if (response.statusCode == 200) {
+        final raw = utf8.decode(response.bodyBytes);
+        if (page == 0) await OfflineSyncService.saveCache('admin_tecnicos', raw);
+        final List<dynamic> list = jsonDecode(raw);
+        return list.map((item) => Tecnico.fromJson(item)).toList();
+      } else {
+        return [];
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        final cached = await OfflineSyncService.readCache('admin_tecnicos');
+        if (cached != null) {
+          final List<dynamic> list = jsonDecode(cached);
+          return list.map((item) => Tecnico.fromJson(item)).toList();
+        }
+      }
       return [];
     }
   }
 
   static Future<void> verificarTecnico(String idTecnico, bool verificado) async {
-    final response = await http.put(
-      Uri.parse('${ApiConstants.adminTecnicos}/$idTecnico/verificar'),
-      headers: await _getHeaders(),
-      body: jsonEncode({'verificado': verificado}),
-    );
+    try {
+      final response = await http
+          .put(
+            Uri.parse('${ApiConstants.adminTecnicos}/$idTecnico/verificar'),
+            headers: await _getHeaders(),
+            body: jsonEncode({'verificado': verificado}),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode != 200 && response.statusCode != 204) {
-      final err = jsonDecode(utf8.decode(response.bodyBytes));
-      throw Exception(err['message'] ?? err['error'] ?? 'Error al actualizar verificación de técnico');
+      if (response.statusCode != 200 && response.statusCode != 204) {
+        final err = jsonDecode(utf8.decode(response.bodyBytes));
+        throw Exception(err['message'] ?? err['error'] ?? 'Error al actualizar verificación de técnico');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'ADMIN_VERIFICAR_TECNICO',
+          targetId: idTecnico,
+          monto: verificado ? 1.0 : 0.0,
+        );
+        final cached = await OfflineSyncService.readCache('admin_tecnicos');
+        if (cached != null) {
+          final List<dynamic> list = jsonDecode(cached);
+          for (final item in list) {
+            if (item is Map<String, dynamic> && item['idUsuario'] == idTecnico) {
+              item['dniVerificado'] = verificado;
+            }
+          }
+          await OfflineSyncService.saveCache('admin_tecnicos', jsonEncode(list));
+        }
+        return;
+      }
+      rethrow;
     }
   }
 
@@ -560,44 +916,108 @@ class ApiService {
     required String slug,
     String? icono,
   }) async {
-    final response = await http.post(
-      Uri.parse(ApiConstants.adminCategorias),
-      headers: await _getHeaders(),
-      body: jsonEncode({
-        'nombre': nombre.trim(),
-        'slug': slug.trim(),
-        'icono': icono?.trim(),
-      }),
-    );
+    final payload = jsonEncode({
+      'nombre': nombre.trim(),
+      'slug': slug.trim(),
+      'icono': icono?.trim(),
+    });
+    try {
+      final response = await http
+          .post(
+            Uri.parse(ApiConstants.adminCategorias),
+            headers: await _getHeaders(),
+            body: payload,
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode != 200 && response.statusCode != 201) {
-      final err = jsonDecode(utf8.decode(response.bodyBytes));
-      throw Exception(err['message'] ?? err['error'] ?? 'Error al crear categoría');
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        final err = jsonDecode(utf8.decode(response.bodyBytes));
+        throw Exception(err['message'] ?? err['error'] ?? 'Error al crear categoría');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'ADMIN_CREAR_CATEGORIA',
+          targetId: payload,
+        );
+        final cached = await OfflineSyncService.readCache('categorias');
+        final List<dynamic> list = cached != null ? jsonDecode(cached) : [];
+        list.add({
+          'idCategoria': 'CAT-${DateTime.now().millisecondsSinceEpoch}',
+          'nombre': nombre.trim(),
+          'slug': slug.trim(),
+          'icono': icono?.trim(),
+          'activo': true,
+        });
+        await OfflineSyncService.saveCache('categorias', jsonEncode(list));
+        return;
+      }
+      rethrow;
     }
   }
 
   static Future<void> cambiarEstadoCategoria(String idCategoria, bool activo) async {
-    final response = await http.put(
-      Uri.parse('${ApiConstants.adminCategorias}/$idCategoria/estado?activo=$activo'),
-      headers: await _getHeaders(),
-    );
+    try {
+      final response = await http
+          .put(
+            Uri.parse('${ApiConstants.adminCategorias}/$idCategoria/estado?activo=$activo'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode != 200 && response.statusCode != 204) {
-      throw Exception('Error al cambiar estado de la categoría');
+      if (response.statusCode != 200 && response.statusCode != 204) {
+        throw Exception('Error al cambiar estado de la categoría');
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        await OfflineSyncService.enqueueAccion(
+          tipo: 'ADMIN_CAMBIAR_ESTADO_CATEGORIA',
+          targetId: idCategoria,
+          monto: activo ? 1.0 : 0.0,
+        );
+        final cached = await OfflineSyncService.readCache('categorias');
+        if (cached != null) {
+          final List<dynamic> list = jsonDecode(cached);
+          for (final item in list) {
+            if (item is Map<String, dynamic> && item['idCategoria'] == idCategoria) {
+              item['activo'] = activo;
+            }
+          }
+          await OfflineSyncService.saveCache('categorias', jsonEncode(list));
+        }
+        return;
+      }
+      rethrow;
     }
   }
 
-  static Future<List<Solicitud>> obtenerSolicitudesAdmin() async {
-    final response = await http.get(
-      Uri.parse('${ApiConstants.adminSolicitudes}?page=0&size=100'),
-      headers: await _getHeaders(),
-    );
+  static Future<List<Solicitud>> obtenerSolicitudesAdmin({int page = 0, int size = 10}) async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${ApiConstants.adminSolicitudes}?page=$page&size=$size'),
+            headers: await _getHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
 
-    if (response.statusCode == 200) {
-      final dynamic body = jsonDecode(utf8.decode(response.bodyBytes));
-      final List<dynamic> list = body is List ? body : (body['content'] ?? []);
-      return list.map((item) => Solicitud.fromJson(item)).toList();
-    } else {
+      if (response.statusCode == 200) {
+        final raw = utf8.decode(response.bodyBytes);
+        if (page == 0) await OfflineSyncService.saveCache('admin_solicitudes', raw);
+        final dynamic body = jsonDecode(raw);
+        final List<dynamic> list = body is List ? body : (body['content'] ?? []);
+        return list.map((item) => Solicitud.fromJson(item)).toList();
+      } else {
+        return [];
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) {
+        final cached = await OfflineSyncService.readCache('admin_solicitudes');
+        if (cached != null) {
+          final dynamic body = jsonDecode(cached);
+          final List<dynamic> list = body is List ? body : (body['content'] ?? []);
+          return list.map((item) => Solicitud.fromJson(item)).toList();
+        }
+      }
       return [];
     }
   }

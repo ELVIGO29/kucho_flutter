@@ -31,6 +31,8 @@ class KuchoApp extends StatelessWidget {
       title: 'Kucho',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
+      darkTheme: AppTheme.darkTheme,
+      themeMode: ThemeMode.light,
       home: const SplashScreen(),
     );
   }
@@ -78,8 +80,9 @@ class _SplashScreenState extends State<SplashScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: isDark ? AppTheme.darkBackground : Colors.white,
       body: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -89,41 +92,41 @@ class _SplashScreenState extends State<SplashScreen> {
               height: 84,
               decoration: BoxDecoration(
                 gradient: const LinearGradient(
-                  colors: [Color(0xFFFF6F00), Color(0xFFEA580C)],
+                  colors: [AppTheme.primary, AppTheme.secondary],
                 ),
                 borderRadius: BorderRadius.circular(24),
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFFFF6F00).withValues(alpha: 0.35),
+                    color: AppTheme.primary.withValues(alpha: 0.35),
                     blurRadius: 20,
                     offset: const Offset(0, 8),
                   ),
                 ],
               ),
               child: const Center(
-                child: Text('✨', style: TextStyle(fontSize: 42)),
+                child: Icon(Icons.home_repair_service_rounded, size: 42, color: Colors.white),
               ),
             ),
             const SizedBox(height: 20),
-            const Text(
+            Text(
               'Kucho',
               style: TextStyle(
                 fontSize: 34,
                 fontWeight: FontWeight.w900,
-                color: Color(0xFF0F172A),
+                color: isDark ? AppTheme.darkText : AppTheme.textDark,
                 letterSpacing: -0.5,
               ),
             ),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               'Servicios técnicos en Trujillo',
-              style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+              style: TextStyle(fontSize: 13, color: isDark ? AppTheme.darkTextMuted : AppTheme.textMuted),
             ),
             const SizedBox(height: 36),
             const SizedBox(
               width: 24,
               height: 24,
-              child: CircularProgressIndicator(color: Color(0xFFFF6F00), strokeWidth: 2.5),
+              child: CircularProgressIndicator(color: AppTheme.primary, strokeWidth: 2.5),
             ),
           ],
         ),

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
-import '../../core/services/api_service.dart';
 import '../../models/models.dart';
+import '../../viewmodels/billetera_viewmodel.dart';
+import '../../widgets/pagination_bar.dart';
+import '../../widgets/skeleton_card.dart';
 
 class BilleteraChartPainter extends CustomPainter {
   final List<double> montos;
@@ -72,9 +74,7 @@ class BilleteraScreen extends StatefulWidget {
 }
 
 class _BilleteraScreenState extends State<BilleteraScreen> {
-  Billetera? _billetera;
-  bool _isLoading = true;
-  bool _isRecargando = false;
+  late final BilleteraViewModel _viewModel;
   final TextEditingController _montoCustomCtrl = TextEditingController();
 
   final List<double> _quickChips = [10.0, 20.0, 50.0, 100.0];
@@ -82,62 +82,51 @@ class _BilleteraScreenState extends State<BilleteraScreen> {
   @override
   void initState() {
     super.initState();
-    _cargarBilletera();
+    _viewModel = BilleteraViewModel();
+    _viewModel.cargarBilletera();
   }
 
   @override
   void dispose() {
     _montoCustomCtrl.dispose();
+    _viewModel.dispose();
     super.dispose();
   }
 
   Future<void> _cargarBilletera() async {
-    setState(() => _isLoading = true);
-    try {
-      final data = await ApiService.obtenerBilletera();
-      if (mounted) {
-        setState(() {
-          _billetera = data;
-          _isLoading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
-    }
+    await _viewModel.cargarBilletera();
   }
 
   Future<void> _recargarSaldo(double monto) async {
     if (monto <= 0) return;
 
-    setState(() => _isRecargando = true);
-    try {
-      final updated = await ApiService.recargarBilletera(monto);
+    final ok = await _viewModel.recargarSaldo(monto);
+    if (!mounted) return;
+    if (ok) {
       _montoCustomCtrl.clear();
-      if (mounted) {
-        setState(() {
-          _billetera = updated;
-          _isRecargando = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('✅ Recarga de S/ ${monto.toStringAsFixed(2)} exitosa'),
-            backgroundColor: const Color(0xFF10B981),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isRecargando = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('✅ Recarga de S/ ${monto.toStringAsFixed(2)} exitosa'),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+    } else if (_viewModel.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: ${_viewModel.errorMessage}'), backgroundColor: Colors.red),
+      );
     }
   }
 
+  Billetera? get _billetera => _viewModel.billetera;
+  bool get _isLoading => _viewModel.isLoading;
+  bool get _isRecargando => _viewModel.isRecargando;
+
   @override
   Widget build(BuildContext context) {
-    final saldo = _billetera?.saldoActual ?? 0.0;
+    return AnimatedBuilder(
+      animation: _viewModel,
+      builder: (context, _) {
+        final saldo = _billetera?.saldoActual ?? 0.0;
     final transacciones = _billetera?.transacciones ?? [];
     final montos = transacciones.map((t) => t.monto).toList();
     if (montos.isEmpty) montos.addAll([0, saldo * 0.5, saldo]);
@@ -177,7 +166,7 @@ class _BilleteraScreenState extends State<BilleteraScreen> {
         automaticallyImplyLeading: false,
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: Color(0xFF6366F1)))
+          ? const SkeletonList(itemCount: 3)
           : RefreshIndicator(
               onRefresh: _cargarBilletera,
               color: const Color(0xFF6366F1),
@@ -403,13 +392,25 @@ class _BilleteraScreenState extends State<BilleteraScreen> {
                           ),
                         ),
                       )
-                    else
-                      ...transacciones.map((t) => _buildTransaccionTile(t)),
+                    else ...[
+                      ..._viewModel.transaccionesPaginadas.map((t) => _buildTransaccionTile(t)),
+                      if (_viewModel.totalPages > 1)
+                        PaginationBar(
+                          currentPage: _viewModel.currentPage,
+                          hasNextPage: _viewModel.hasNextPage,
+                          totalPages: _viewModel.totalPages,
+                          isLoading: _isLoading,
+                          onPrevious: _viewModel.paginaAnterior,
+                          onNext: _viewModel.paginaSiguiente,
+                        ),
+                    ],
                     const SizedBox(height: 20),
                   ],
                 ),
               ),
             ),
+    );
+      },
     );
   }
 

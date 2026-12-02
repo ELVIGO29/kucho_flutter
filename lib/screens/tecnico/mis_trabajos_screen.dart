@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import '../../core/services/api_service.dart';
 import '../../models/models.dart';
+import '../../viewmodels/mis_trabajos_viewmodel.dart';
 import '../../widgets/status_badge.dart';
 import '../../widgets/seguimiento_servicio_card.dart';
 import '../../widgets/acta_digital_modal.dart';
@@ -13,36 +13,40 @@ class MisTrabajosScreen extends StatefulWidget {
 }
 
 class _MisTrabajosScreenState extends State<MisTrabajosScreen> {
-  List<Solicitud> _trabajos = [];
-  bool _isLoading = true;
+  late final MisTrabajosViewModel _viewModel;
+
+  List<Solicitud> get _trabajos => _viewModel.trabajos;
+  bool get _isLoading => _viewModel.isLoading;
 
   @override
   void initState() {
     super.initState();
+    _viewModel = MisTrabajosViewModel();
+    _viewModel.addListener(_onVmChange);
     _cargarTrabajos();
   }
 
+  void _onVmChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _viewModel.removeListener(_onVmChange);
+    _viewModel.dispose();
+    super.dispose();
+  }
+
   Future<void> _cargarTrabajos() async {
-    setState(() => _isLoading = true);
-    try {
-      final list = await ApiService.obtenerMisTrabajos();
-      setState(() {
-        _trabajos = list;
-        _isLoading = false;
-      });
-    } catch (e) {
-      setState(() => _isLoading = false);
-    }
+    await _viewModel.cargarTrabajos();
   }
 
   Future<void> _actualizarEstado(String id, String estado) async {
-    try {
-      await ApiService.actualizarEstadoSolicitud(id, estado);
-      _cargarTrabajos();
-    } catch (e) {
-      if (!mounted) return;
+    final ok = await _viewModel.actualizarEstado(id, estado);
+    if (!mounted) return;
+    if (!ok && _viewModel.errorMessage != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: const Color(0xFFEF4444)),
+        SnackBar(content: Text('Error: ${_viewModel.errorMessage}'), backgroundColor: const Color(0xFFEF4444)),
       );
     }
   }

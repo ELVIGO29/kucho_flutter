@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
-import '../../core/services/api_service.dart';
-import '../../core/services/session_service.dart';
 import '../../models/models.dart';
+import '../../viewmodels/tecnico_dashboard_viewmodel.dart';
 import '../auth/login_screen.dart';
 import 'bolsa_trabajos_screen.dart';
 import 'mis_trabajos_screen.dart';
@@ -16,33 +15,37 @@ class TecnicoDashboardScreen extends StatefulWidget {
 }
 
 class _TecnicoDashboardScreenState extends State<TecnicoDashboardScreen> {
+  late final TecnicoDashboardViewModel _viewModel;
   int _currentIndex = 0;
-  String _nombreTecnico = 'Técnico';
-  TecnicoPerfil? _perfil;
+
+  String get _nombreTecnico => _viewModel.nombreTecnico;
+  TecnicoPerfil? get _perfil => _viewModel.perfil;
 
   @override
   void initState() {
     super.initState();
+    _viewModel = TecnicoDashboardViewModel();
+    _viewModel.addListener(_onVmChange);
     _cargarInfo();
   }
 
-  void _cargarInfo() async {
-    final nombre = await SessionService.getNombre();
-    if (nombre != null && mounted) setState(() => _nombreTecnico = nombre);
+  void _onVmChange() {
+    if (mounted) setState(() {});
+  }
 
-    try {
-      final p = await ApiService.obtenerPerfilTecnico();
-      if (mounted) {
-        setState(() {
-          _perfil = p;
-          _nombreTecnico = p.nombre;
-        });
-      }
-    } catch (_) {}
+  @override
+  void dispose() {
+    _viewModel.removeListener(_onVmChange);
+    _viewModel.dispose();
+    super.dispose();
+  }
+
+  void _cargarInfo() async {
+    await _viewModel.cargarInfo();
   }
 
   void _cerrarSesion() async {
-    await SessionService.cerrarSesion();
+    await _viewModel.cerrarSesion();
     if (mounted) {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const LoginScreen()),

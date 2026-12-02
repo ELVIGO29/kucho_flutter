@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../../core/services/api_service.dart';
-import '../../core/services/session_service.dart';
+import '../../viewmodels/registro_viewmodel.dart';
 import '../cliente/cliente_home_screen.dart';
 import '../tecnico/tecnico_dashboard_screen.dart';
 
@@ -13,6 +12,7 @@ class RegistroScreen extends StatefulWidget {
 }
 
 class _RegistroScreenState extends State<RegistroScreen> {
+  late final RegistroViewModel _viewModel;
   final _formKey = GlobalKey<FormState>();
   final _nombreController = TextEditingController();
   final _telefonoController = TextEditingController();
@@ -24,9 +24,35 @@ class _RegistroScreenState extends State<RegistroScreen> {
 
   String _rol = 'CLIENTE';
   String _tipoDocumento = 'DNI';
-  bool _isLoading = false;
   bool _obscurePassword = true;
   bool _aceptoPoliticas = false;
+
+  bool get _isLoading => _viewModel.isLoading;
+
+  @override
+  void initState() {
+    super.initState();
+    _viewModel = RegistroViewModel();
+    _viewModel.addListener(_onVmChange);
+  }
+
+  void _onVmChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _viewModel.removeListener(_onVmChange);
+    _viewModel.dispose();
+    _nombreController.dispose();
+    _telefonoController.dispose();
+    _passwordController.dispose();
+    _correoController.dispose();
+    _dniController.dispose();
+    _distritoController.dispose();
+    _biografiaController.dispose();
+    super.dispose();
+  }
 
   static const _tiposDocumento = ['DNI', 'CE', 'PASAPORTE', 'RUC'];
 
@@ -54,41 +80,21 @@ class _RegistroScreenState extends State<RegistroScreen> {
       return;
     }
 
-    setState(() => _isLoading = true);
+    final res = await _viewModel.registrar(
+      nombre: _nombreController.text,
+      telefono: _telefonoController.text,
+      contrasena: _passwordController.text,
+      rol: _rol,
+      tipoDocumento: _tipoDocumento,
+      correo: _correoController.text,
+      distrito: _distritoController.text,
+      numeroDocumento: _dniController.text,
+      biografia: _biografiaController.text,
+    );
 
-    try {
-      final res = await ApiService.registro(
-        nombre: _nombreController.text.trim(),
-        telefono: _telefonoController.text.trim(),
-        contrasena: _passwordController.text.trim(),
-        rol: _rol,
-        tipoDocumento: _tipoDocumento,
-        correo: _correoController.text.trim().isEmpty
-            ? null
-            : _correoController.text.trim(),
-        distrito: _distritoController.text.trim().isEmpty
-            ? null
-            : _distritoController.text.trim(),
-        numeroDocumento: _dniController.text.trim().isEmpty
-            ? null
-            : _dniController.text.trim(),
-        biografia: _rol == 'TECNICO' && _biografiaController.text.trim().isNotEmpty
-            ? _biografiaController.text.trim()
-            : null,
-      );
+    if (!mounted) return;
 
-      await SessionService.guardarSesion(
-        token: res.token,
-        id: res.idUsuario,
-        email: _correoController.text.trim().isEmpty
-            ? '${_telefonoController.text.trim()}@kucho.pe'
-            : _correoController.text.trim(),
-        nombre: res.nombre ?? _nombreController.text.trim(),
-        rol: res.rol,
-      );
-
-      if (!mounted) return;
-
+    if (res != null) {
       Widget target = (res.rol == 'TECNICO')
           ? const TecnicoDashboardScreen()
           : const ClienteHomeScreen();
@@ -97,17 +103,13 @@ class _RegistroScreenState extends State<RegistroScreen> {
         MaterialPageRoute(builder: (_) => target),
         (route) => false,
       );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(e.toString().replaceAll('Exception: ', '')),
-            backgroundColor: const Color(0xFFEF4444),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
+    } else if (_viewModel.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_viewModel.errorMessage!),
+          backgroundColor: const Color(0xFFEF4444),
+        ),
+      );
     }
   }
 

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import '../../core/services/api_service.dart';
 import '../../models/models.dart';
+import '../../viewmodels/crear_resena_viewmodel.dart';
 
 class CrearResenaScreen extends StatefulWidget {
   final Solicitud solicitud;
@@ -12,29 +12,40 @@ class CrearResenaScreen extends StatefulWidget {
 }
 
 class _CrearResenaScreenState extends State<CrearResenaScreen> {
-  int _estrellas = 5;
+  late final CrearResenaViewModel _viewModel;
   final _comentarioController = TextEditingController();
-  bool _enviando = false;
+
+  int get _estrellas => _viewModel.estrellas;
+  bool get _enviando => _viewModel.enviando;
+
+  @override
+  void initState() {
+    super.initState();
+    _viewModel = CrearResenaViewModel();
+    _viewModel.addListener(_onVmChange);
+  }
+
+  void _onVmChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _viewModel.removeListener(_onVmChange);
+    _viewModel.dispose();
+    _comentarioController.dispose();
+    super.dispose();
+  }
 
   Future<void> _enviarResena() async {
-    final com = _comentarioController.text.trim();
-    if (com.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Por favor escribe tu opinión del servicio')),
-      );
-      return;
-    }
+    final ok = await _viewModel.enviarResena(
+      idSolicitud: widget.solicitud.idSolicitud,
+      comentario: _comentarioController.text,
+    );
 
-    setState(() => _enviando = true);
+    if (!mounted) return;
 
-    try {
-      await ApiService.crearResena(
-        idSolicitud: widget.solicitud.idSolicitud,
-        puntuacion: _estrellas,
-        comentario: com,
-      );
-
-      if (!mounted) return;
+    if (ok) {
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -42,20 +53,21 @@ class _CrearResenaScreenState extends State<CrearResenaScreen> {
           backgroundColor: Color(0xFF10B981),
         ),
       );
-    } catch (e) {
-      if (mounted) {
-        setState(() => _enviando = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: const Color(0xFFEF4444)),
-        );
-      }
+    } else if (_viewModel.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_viewModel.errorMessage!),
+          backgroundColor: const Color(0xFFEF4444),
+        ),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         title: const Text('Calificar Servicio'),
         leading: IconButton(
@@ -84,13 +96,13 @@ class _CrearResenaScreenState extends State<CrearResenaScreen> {
               Center(
                 child: Text(
                   widget.solicitud.nombreTecnico ?? 'Técnico Especialista',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Color(0xFF0F172A)),
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: theme.colorScheme.onSurface),
                 ),
               ),
               Center(
                 child: Text(
                   widget.solicitud.nombreCategoria,
-                  style: const TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+                  style: TextStyle(fontSize: 13, color: theme.colorScheme.onSurfaceVariant),
                 ),
               ),
               const SizedBox(height: 24),
@@ -111,7 +123,7 @@ class _CrearResenaScreenState extends State<CrearResenaScreen> {
                       val <= _estrellas ? Icons.star_rounded : Icons.star_outline_rounded,
                       color: val <= _estrellas ? const Color(0xFFFFB800) : const Color(0xFFCBD5E1),
                     ),
-                    onPressed: () => setState(() => _estrellas = val),
+                    onPressed: () => _viewModel.setEstrellas(val),
                   );
                 }),
               ),
