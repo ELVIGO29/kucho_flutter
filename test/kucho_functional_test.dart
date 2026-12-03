@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:kucho_flutter/core/services/local_db_helper.dart';
 import 'package:kucho_flutter/core/services/offline_sync_service.dart';
 import 'package:kucho_flutter/core/theme/app_theme.dart';
 import 'package:kucho_flutter/models/models.dart';
@@ -9,8 +11,14 @@ import 'package:kucho_flutter/widgets/pagination_bar.dart';
 import 'package:kucho_flutter/widgets/status_badge.dart';
 
 void main() {
-  setUp(() {
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
+
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    await LocalDbHelper.clearAllForTest();
   });
 
   group('Modelos y GPS', () {
@@ -85,10 +93,7 @@ void main() {
         targetId: jsonEncode({'nombre': 'Jardinería', 'slug': 'jardineria', 'icono': '🌿'}),
       );
 
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('offline_pending_acciones');
-      expect(raw, isNotNull);
-      final List<dynamic> list = jsonDecode(raw!);
+      final list = await OfflineSyncService.getPendingAcciones();
       expect(list.length, 5);
     });
 

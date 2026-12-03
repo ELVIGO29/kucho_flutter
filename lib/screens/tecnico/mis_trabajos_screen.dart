@@ -207,9 +207,11 @@ class _MisTrabajosScreenState extends State<MisTrabajosScreen> {
                       children: [
                         Text('✨', style: TextStyle(fontSize: 16)),
                         SizedBox(width: 8),
-                        Text(
-                          'Servicio concluido exitosamente con Acta Digital',
-                          style: TextStyle(color: Color(0xFF166534), fontWeight: FontWeight.bold, fontSize: 12),
+                        Expanded(
+                          child: Text(
+                            'Servicio concluido exitosamente con Acta Digital',
+                            style: TextStyle(color: Color(0xFF166534), fontWeight: FontWeight.bold, fontSize: 12),
+                          ),
                         ),
                       ],
                     ),
